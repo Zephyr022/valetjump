@@ -312,21 +312,13 @@ static BOOL VJTryGlobalScan(void) {
     return done;
 }
 
-// 优先走快捷项通道（直接执行指令），失败才退回跳页面
+// 先试快捷项通道（直接执行指令）；拿不到就立刻退回页面跳转，别让用户干等
 static void VJAttemptJump(int round) {
     if (VJFireShortcut(round)) {
-        VJLog(@"==== 已通过快捷项通道触发朋友模式（第 %d 轮）====", round);
+        VJLog(@"==== 已通过快捷项通道触发朋友模式 ====");
         return;
     }
-    if (round < 4) {
-        VJLog(@"第 %d 轮未成功，1.5 秒后重试", round);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            VJAttemptJump(round + 1);
-        });
-        return;
-    }
-    VJLog(@"快捷项通道 4 轮都没成功，退回页面跳转");
+    VJLog(@"快捷项通道不可用，立刻走页面跳转");
     VJPerformJump();
 }
 
@@ -338,6 +330,31 @@ static void VJPerformJump(void) {
     VJLog(@"策略2（路由单例）未成功");
     if (VJTryGlobalScan()) return;
     VJLog(@"策略3（全局扫描）未成功 —— 请把本日志发给开发者，按日志里的类/方法名补一次");
+}
+
+#pragma mark - 记录 App 真实的快捷项 type（供定版使用）
+
+static IMP gOrigShortcutIMP = NULL;
+
+static void VJSwizzledShortcut(id self, SEL _cmd, UIApplication *app,
+                               UIApplicationShortcutItem *item, void (^completionHandler)(BOOL)) {
+    VJLog(@"[拦截] 用户点了快捷项 type=%@ title=%@ subtitle=%@",
+          item.type, item.localizedTitle, item.localizedSubtitle);
+    if (gOrigShortcutIMP) {
+        ((void (*)(id, SEL, id, id, id))gOrigShortcutIMP)(self, _cmd, app, item, completionHandler);
+    }
+}
+
+static void VJInstallShortcutHook(void) {
+    id del = [UIApplication sharedApplication].delegate;
+    if (!del) { VJLog(@"[拦截] 取不到 AppDelegate，跳过"); return; }
+    if (gOrigShortcutIMP) return;
+    SEL sel = NSSelectorFromString(@"application:performActionForShortcutItem:completionHandler:");
+    Method m = class_getInstanceMethod([del class], sel);
+    if (!m) { VJLog(@"[拦截] AppDelegate 没有该方法，跳过"); return; }
+    gOrigShortcutIMP = method_getImplementation(m);
+    method_setImplementation(m, (IMP)VJSwizzledShortcut);
+    VJLog(@"[拦截] hook 已挂：下次长按点「朋友模式」会记下真实 type");
 }
 
 #pragma mark - 触发
@@ -366,7 +383,11 @@ static void VJInit(void) {
                    dispatch_get_main_queue(), ^{
         VJLog(@"==== ValetJump 加载，build %s %s ====", __DATE__, __TIME__);
         VJLog(@"日志路径：%@", gLogPath);
-        VJProbeClasses();     // 先把家底打出来，失败也有据可查
+        VJInstallShortcutHook();
+        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:gLogPath error:nil];
+        if (!attrs || [[attrs objectForKey:NSFileSize] integerValue] < 2000) {
+            VJProbeClasses();     // 只首次启动打家底，之后不刷屏
+        }
         VJCheckTrigger(@"冷启动");
     });
 
