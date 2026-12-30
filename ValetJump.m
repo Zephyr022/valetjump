@@ -312,13 +312,34 @@ static BOOL VJTryGlobalScan(void) {
     return done;
 }
 
+// 判断快捷项是不是真的被 App 执行了（执行页/浮层会带 Execute / Valet / Friend 字样）
+static BOOL VJLooksLikeValetRunning(void) {
+    UIViewController *top = VJTopViewController();
+    if (!top) return NO;
+    NSString *cn = NSStringFromClass([top class]);
+    VJLog(@"当前顶层控制器：%@", cn);
+    if ([cn containsString:@"Execute"] || [cn containsString:@"Valet"] || [cn containsString:@"Friend"]) {
+        return YES;
+    }
+    return NO;
+}
+
 // 先试快捷项通道（直接执行指令）；拿不到就立刻退回页面跳转，别让用户干等
 static void VJAttemptJump(int round) {
     if (VJFireShortcut(round)) {
-        VJLog(@"==== 已通过快捷项通道触发朋友模式 ====");
+        // 交给 App 了，但要盯一下它到底动没动
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (VJLooksLikeValetRunning()) {
+                VJLog(@"==== 快捷项已生效，执行页已出现 ====");
+            } else {
+                VJLog(@"快捷项没生效，兜底跳朋友模式页面");
+                VJPerformJump();
+            }
+        });
         return;
     }
-    VJLog(@"快捷项通道不可用，立刻走页面跳转");
+    VJLog(@"快捷项通道不可用，走页面跳转");
     VJPerformJump();
 }
 
@@ -379,7 +400,7 @@ static void VJInit(void) {
     NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
     gLogPath = [docs stringByAppendingPathComponent:@"valetjump.log"];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         VJLog(@"==== ValetJump 加载，build %s %s ====", __DATE__, __TIME__);
         VJLog(@"日志路径：%@", gLogPath);
