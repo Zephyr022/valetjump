@@ -18,6 +18,9 @@ static NSString *const kValetRoute  = @"/OsValetParking#valetModel";
 static NSString *gLogPath = nil;
 static NSRecursiveLock *gLock = nil;
 
+static void VJPerformJump(void);
+static void VJAttemptJump(int round);
+
 static void VJLog(NSString *fmt, ...) {
     if (!gLogPath) return;
     va_list ap;
@@ -133,6 +136,59 @@ static BOOL VJPushController(UIViewController *vc) {
         VJLog(@"跳转异常：%@", e.reason);
         return NO;
     }
+}
+
+#pragma mark - 策略 0：直接走 App 自己的 3D Touch 快捷项（等价于长按图标点「朋友模式」）
+
+static BOOL VJInvokeShortcutHandler(UIApplicationShortcutItem *item) {
+    UIApplication *app = [UIApplication sharedApplication];
+    id del = app.delegate;
+    SEL s1 = NSSelectorFromString(@"application:performActionForShortcutItem:completionHandler:");
+    if (del && [del respondsToSelector:s1]) {
+        void (^cb)(BOOL) = ^(BOOL ok){ VJLog(@"[快捷项] AppDelegate 回调 ok=%d", ok); };
+        @try {
+            ((void(*)(id,SEL,id,id,id))objc_msgSend)(del, s1, app, item, cb);
+            VJLog(@"[快捷项] 已交给 AppDelegate 处理 type=%@", item.type);
+            return YES;
+        } @catch (NSException *e) { VJLog(@"[快捷项] AppDelegate 异常 %@", e.reason); }
+    }
+    for (UIScene *sc in app.connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        id sd = ((UIWindowScene *)sc).delegate;
+        SEL s2 = NSSelectorFromString(@"windowScene:performActionForShortcutItem:completionHandler:");
+        if (sd && [sd respondsToSelector:s2]) {
+            void (^cb)(BOOL) = ^(BOOL ok){ VJLog(@"[快捷项] Scene 回调 ok=%d", ok); };
+            @try {
+                ((void(*)(id,SEL,id,id,id))objc_msgSend)(sd, s2, sc, item, cb);
+                VJLog(@"[快捷项] 已交给 SceneDelegate 处理 type=%@", item.type);
+                return YES;
+            } @catch (NSException *e) { VJLog(@"[快捷项] Scene 异常 %@", e.reason); }
+        }
+    }
+    VJLog(@"[快捷项] 找不到可用的处理入口");
+    return NO;
+}
+
+// 读 App 动态注册的 3D Touch 快捷项，挑出「朋友模式」那条，直接交给 App 原有逻辑执行
+static BOOL VJFireShortcut(int attempt) {
+    UIApplication *app = [UIApplication sharedApplication];
+    NSArray<UIApplicationShortcutItem *> *items = app.shortcutItems;
+    VJLog(@"[快捷项] 第 %d 轮探测，共 %lu 项", attempt, (unsigned long)items.count);
+    for (UIApplicationShortcutItem *it in items) {
+        VJLog(@"[快捷项]   type=%@  title=%@  subtitle=%@", it.type, it.localizedTitle, it.localizedSubtitle);
+    }
+    UIApplicationShortcutItem *target = nil;
+    for (UIApplicationShortcutItem *it in items) {
+        NSString *title = it.localizedTitle ?: @"";
+        NSString *ty = [(it.type ?: @"") lowercaseString];
+        if ([title containsString:@"朋友"] || [ty containsString:@"valet"] ||
+            [ty containsString:@"friend"] || [ty containsString:@"a0007002"]) {
+            target = it; break;
+        }
+    }
+    if (!target) { VJLog(@"[快捷项] 没匹配到朋友模式项"); return NO; }
+    VJLog(@"[快捷项] 命中：%@ (%@)", target.localizedTitle, target.type);
+    return VJInvokeShortcutHandler(target);
 }
 
 // 策略 1：直接实例化朋友模式页面控制器
@@ -256,6 +312,24 @@ static BOOL VJTryGlobalScan(void) {
     return done;
 }
 
+// 优先走快捷项通道（直接执行指令），失败才退回跳页面
+static void VJAttemptJump(int round) {
+    if (VJFireShortcut(round)) {
+        VJLog(@"==== 已通过快捷项通道触发朋友模式（第 %d 轮）====", round);
+        return;
+    }
+    if (round < 4) {
+        VJLog(@"第 %d 轮未成功，1.5 秒后重试", round);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            VJAttemptJump(round + 1);
+        });
+        return;
+    }
+    VJLog(@"快捷项通道 4 轮都没成功，退回页面跳转");
+    VJPerformJump();
+}
+
 static void VJPerformJump(void) {
     VJLog(@"--- 开始跳转朋友模式，路由 %@ ---", kValetRoute);
     if (VJTryInstantiatePage()) return;
@@ -275,7 +349,7 @@ static void VJCheckTrigger(NSString *reason) {
         [UIPasteboard generalPasteboard].string = @"";
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            VJPerformJump();
+            VJAttemptJump(1);
         });
         return;
     }
