@@ -1,0 +1,51 @@
+name: build-valetjump-dylib
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 显示 Xcode 与 SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: 编译 dylib（arm64）
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64 \
+                -dynamiclib \
+                -fobjc-arc \
+                -isysroot "$SDK" \
+                -miphoneos-version-min=15.0 \
+                -framework Foundation \
+                -framework UIKit \
+                -o ValetJump.dylib \
+                ValetJump.m
+          ls -lh ValetJump.dylib
+          file ValetJump.dylib
+
+      - name: 回传产物到仓库
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ValetJump.dylib
+          git commit -m "ci: build ValetJump.dylib [skip ci]" || echo "no changes"
+          git push || echo "push failed"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ValetJump-dylib
+          path: ValetJump.dylib
+          retention-days: 90
